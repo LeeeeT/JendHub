@@ -299,7 +299,9 @@ the live generation from Postgres.
 
 The job queue is a Postgres table. A worker claims a job with
 `FOR UPDATE SKIP LOCKED` and a lease of 15 minutes. If a worker stops, another
-worker takes the job when the lease ends.
+worker takes the job when the lease ends. A worker takes the Base job first.
+Then it takes the job that became ready first, so a job that waits again and
+again does not stop the other jobs.
 
 ## The search
 

@@ -226,6 +226,31 @@ async def test_an_unavailable_service_postpones_a_job_without_an_attempt(
             await connection.execute("UPDATE index_jobs SET run_after = now()")
 
 
+async def test_a_worker_claims_the_base_and_then_the_job_that_waited_longest(
+    pool: Pool, packages: PackageStore, vectors: VectorIndex
+) -> None:
+    await seed(packages)
+    index = IndexStore(pool)
+    await schedule_live(index, packages, vectors)
+    async with pool.connection() as connection:
+        for release, due, created in [
+            (BASE_RELEASE, 0, 0),
+            ("kit@1.0.0.0", 2, 1),
+            ("app@1.0.0.0", 1, 2),
+        ]:
+            await connection.execute(
+                "UPDATE index_jobs SET run_after = now() - make_interval(mins => %s),"
+                " created_at = now() - make_interval(mins => %s) WHERE release = %s",
+                (due, created, release),
+            )
+    claimed = [await index.claim(timedelta(minutes=15)) for _ in range(3)]
+    assert [job and job.release for job in claimed] == [
+        BASE_RELEASE,
+        "kit@1.0.0.0",
+        "app@1.0.0.0",
+    ]
+
+
 async def fail_job(pool: Pool, release: str) -> None:
     async with pool.connection() as connection:
         await connection.execute(

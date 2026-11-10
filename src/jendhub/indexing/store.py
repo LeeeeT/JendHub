@@ -257,7 +257,7 @@ class IndexStore:
                 "   JOIN generations g ON g.id = j.generation"
                 "   WHERE g.state <> 'retired' AND j.run_after <= now()"
                 "   AND (j.state = 'queued' OR (j.state = 'running' AND j.lease_until < now()))"
-                "   ORDER BY j.release <> 'base', j.created_at, j.release"
+                "   ORDER BY j.release <> 'base', j.run_after, j.created_at, j.release"
                 "   FOR UPDATE OF j SKIP LOCKED LIMIT 1)"
                 " RETURNING generation, release, name, attempts",
                 (lease,),
