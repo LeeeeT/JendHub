@@ -12,6 +12,7 @@ from jendhub.embedding.model import digest
 from jendhub.errors import JendHubError
 from jendhub.hub.api import Release
 from jendhub.indexing.artifacts import Artifacts
+from jendhub.search.sources import BASE_RELEASE
 from jendhub.uses.failures import LoadError, errors_json, missing_inputs, summary
 from jendhub.vectors.index import Quantization, VectorConfig, collection_name
 
@@ -20,6 +21,7 @@ LIVE = "live"
 MAX_ATTEMPTS = 5
 RETRY_BASE = timedelta(minutes=1)
 RETRY_LIMIT = timedelta(hours=1)
+RETRY_EXPONENT_LIMIT = 16
 
 type GenerationState = Literal["building", "live", "retired"]
 
@@ -282,10 +284,28 @@ class IndexStore:
             )
         return final
 
+    async def postpone(self, job: Job, error: str) -> None:
+        async with self.pool.connection() as connection:
+            await connection.execute(
+                "UPDATE index_jobs SET state = 'queued', error = %s, attempts = attempts - 1,"
+                " postponements = postponements + 1, lease_until = NULL,"
+                " run_after = now() + least(%s * power(2, least(postponements, %s)), %s)"
+                " WHERE generation = %s AND release = %s",
+                (
+                    error,
+                    RETRY_BASE,
+                    RETRY_EXPONENT_LIMIT,
+                    RETRY_LIMIT,
+                    job.generation,
+                    job.release,
+                ),
+            )
+
     async def retry_failed(self, generation_id: int) -> None:
         async with self.pool.connection() as connection:
             await connection.execute(
-                "UPDATE index_jobs SET state = 'queued', attempts = 0, run_after = now()"
+                "UPDATE index_jobs SET state = 'queued', attempts = 0, postponements = 0,"
+                " run_after = now()"
                 " WHERE generation = %s AND state = 'failed'",
                 (generation_id,),
             )
@@ -328,12 +348,12 @@ class IndexStore:
         definitions.sort(key=source_order)
         return definitions, sorted(edges)
 
-    async def unfinished(self, generation_id: int) -> int:
+    async def blockers(self, generation_id: int) -> int:
         async with self.pool.connection() as connection:
             cursor = await connection.execute(
-                "SELECT count(*) FROM index_jobs"
-                " WHERE generation = %s AND state NOT IN ('done', 'superseded', 'invalid')",
-                (generation_id,),
+                "SELECT count(*) FROM index_jobs WHERE generation = %s"
+                " AND (state IN ('queued', 'running') OR (state = 'failed' AND release = %s))",
+                (generation_id, BASE_RELEASE),
             )
             row = await cursor.fetchone()
         return 0 if row is None else row[0]

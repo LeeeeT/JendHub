@@ -23,6 +23,8 @@ COPY --from=dependencies /opt/venv /opt/venv
 COPY --from=indexer /usr/local/bin/jendhub-index /usr/local/bin/jendhub-index
 COPY src/jendhub /opt/jendhub/jendhub
 RUN python -m compileall -q /opt/jendhub \
+    && printf '#!/bin/sh\nexec python -m jendhub "$@"\n' > /usr/local/bin/jendhub \
+    && chmod 755 /usr/local/bin/jendhub \
     && mkdir -p /data/library \
     && chown -R 65534:65534 /data
 ARG JENDHUB_VERSION=dev

@@ -7,13 +7,14 @@ from dataclasses import dataclass
 import httpx
 from pydantic import SecretStr
 
-from jendhub.errors import JendHubError
+from jendhub.errors import JendHubError, UnavailableError
 from jendhub.json import Json
 from jendhub.remote.http import CONCURRENCY, http_client
 from jendhub.settings import OpenRouterSettings
 
 API = "https://openrouter.ai/api/v1"
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+UNAVAILABLE_STATUSES = RETRY_STATUSES | {401, 402}
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,24 @@ logger = logging.getLogger(__name__)
 
 class OpenRouterError(JendHubError):
     pass
+
+
+class OpenRouterUnavailableError(OpenRouterError, UnavailableError):
+    pass
+
+
+def openrouter_error(status: int, message: str) -> OpenRouterError:
+    if status in UNAVAILABLE_STATUSES:
+        return OpenRouterUnavailableError(message)
+    return OpenRouterError(message)
+
+
+def error_status(body: Json, status: int) -> int:
+    match body:
+        case {"error": {"code": int() as code}}:
+            return code
+        case _:
+            return status
 
 
 class OpenRouter:
@@ -59,21 +78,25 @@ class OpenRouter:
                 url, json=request, headers=headers, timeout=self.patience.timeout
             )
         except httpx.TransportError as error:
-            raise OpenRouterError(f"OpenRouter did not answer: {type(error).__name__}") from error
+            raise OpenRouterUnavailableError(
+                f"OpenRouter did not answer: {type(error).__name__}"
+            ) from error
 
     async def post(self, path: str, request: dict[str, Json]) -> Json:
         response = await self.send(path, request)
+        returned = f"OpenRouter returned status {response.status_code}"
         try:
             body: Json = response.json()
         except ValueError as error:
-            raise OpenRouterError(f"OpenRouter returned status {response.status_code}") from error
+            raise openrouter_error(response.status_code, returned) from error
+        status = error_status(body, response.status_code)
         match body:
             case {"error": {"message": str() as message, "metadata": {"raw": str() as raw}}}:
-                raise OpenRouterError(f"OpenRouter: {message}: {raw[:500]}")
+                raise openrouter_error(status, f"OpenRouter: {message}: {raw[:500]}")
             case {"error": {"message": str() as message}}:
-                raise OpenRouterError(f"OpenRouter: {message}")
+                raise openrouter_error(status, f"OpenRouter: {message}")
             case _ if response.is_error:
-                raise OpenRouterError(f"OpenRouter returned status {response.status_code}")
+                raise openrouter_error(status, returned)
             case _:
                 return body
 

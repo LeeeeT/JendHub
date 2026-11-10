@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import urlencode
 
-from jendhub.indexing.status import GenerationStatus, InvalidRelease
+from jendhub.indexing.status import FailedJob, GenerationStatus, InvalidRelease
 from jendhub.search.packages import ReleaseDetail
-from jendhub.search.sources import id_source, usage
+from jendhub.search.sources import BASE_RELEASE, id_source, usage
 from jendhub.services.site.arguments import DEFINITION, FILES, MAX_COLUMNS, READ
 from jendhub.services.site.files import Lines, Page
 from jendhub.services.site.pages import shortened
@@ -233,11 +233,18 @@ def render_invalid(release: InvalidRelease, links: Links) -> str:
     )
 
 
+def render_failed(job: FailedJob) -> str:
+    release = "Base" if job.release == BASE_RELEASE else job.release
+    return f"  {release}, generation {job.generation}, {job.attempts} attempts: {job.error}\n"
+
+
 def render_status(view: StatusView, links: Links) -> str:
     generations = "".join(render_generation(generation) for generation in view.generations)
+    failed = "".join(render_failed(job) for job in view.failed)
     return (
         (generations or "No generation.\n")
         + "\n"
+        + (f"Failed releases ({len(view.failed)}):\n{failed}\n" if failed else "")
         + heading("Invalid releases", len(view.invalid), view.invalid_total, view.offset)
         + "".join(render_invalid(release, links) for release in view.invalid)
         + following(

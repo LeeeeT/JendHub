@@ -59,7 +59,7 @@ async def ensure_generation(
         )
     await vectors.create(generation.collection, generation.config)
     await index.enqueue(generation.id, spec.releases)
-    if generation.state == "building" and await index.unfinished(generation.id):
+    if generation.state == "building" and await index.blockers(generation.id):
         await vectors.pause_indexing(generation.collection)
     return generation
 
@@ -68,7 +68,7 @@ async def promote_ready(index: IndexStore, vectors: VectorIndex, corpus: str) ->
     for generation in reversed(await index.generations(corpus)):
         if generation.state == "live":
             return None
-        if await index.unfinished(generation.id):
+        if await index.blockers(generation.id):
             continue
         if not await vectors.finish_indexing(generation.collection):
             logger.info("generation %d of %s waits for its vector index", generation.id, corpus)

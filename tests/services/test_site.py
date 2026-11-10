@@ -644,6 +644,25 @@ async def test_a_release_that_declares_nothing_is_in_the_index(
     assert "lone@1.0.0.0/main.bend has no definition “nothing”." in answer
 
 
+async def test_the_status_lists_the_failed_releases(
+    site: httpx.AsyncClient, packages: PackageStore
+) -> None:
+    async with packages.pool.connection() as connection:
+        await connection.execute(
+            "UPDATE index_jobs SET state = 'failed', attempts = 5,"
+            " error = 'its indexing process ran for more than 900 s'"
+            " WHERE release = 'app@1.0.0.0'"
+        )
+    text = (await site.get("/status.txt")).text
+    assert (
+        "Failed releases (1):\n"
+        "  app@1.0.0.0, generation 1, 5 attempts: its indexing process ran for more than 900 s\n"
+    ) in text
+    page = (await site.get("/status")).text
+    assert '<a class="id" href="/files/app@1.0.0.0">app@1.0.0.0</a>' in page
+    assert "its indexing process ran for more than 900 s" in page
+
+
 async def test_people_get_the_status_and_the_home_page(site: httpx.AsyncClient) -> None:
     status = (await site.get("/status")).text
     assert PRODUCTION.label in status

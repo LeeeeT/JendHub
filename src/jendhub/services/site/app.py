@@ -12,10 +12,11 @@ from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.exceptions import HTTPException
 
-from jendhub.indexing.store import IndexStore
+from jendhub.indexing.store import MAX_ATTEMPTS, IndexStore
 from jendhub.remote.openrouter import OpenRouterError
 from jendhub.search.filters import Filters
 from jendhub.search.searches import Caller
+from jendhub.search.sources import BASE_RELEASE
 from jendhub.services.app import Running, service_app
 from jendhub.services.background import every
 from jendhub.services.parameters import (
@@ -334,6 +335,8 @@ def index_routes(running: Running[Site], limited: Guard) -> APIRouter:
             "status.html",
             view=view,
             counts=COUNTS,
+            base_release=BASE_RELEASE,
+            max_attempts=MAX_ATTEMPTS,
             pages=pages(
                 request,
                 "invalid_releases_offset",

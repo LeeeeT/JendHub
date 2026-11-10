@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from jendhub.indexing.status import GenerationStatus, InvalidRelease, JobCounts
+from jendhub.indexing.status import FailedJob, GenerationStatus, InvalidRelease, JobCounts
 from jendhub.search.definitions import DefinitionDetail, ImportLine
 from jendhub.search.engine import Hit
 from jendhub.search.packages import (
@@ -8,7 +8,7 @@ from jendhub.search.packages import (
     PackageDetail,
     ReleaseDetail,
 )
-from jendhub.search.sources import usage
+from jendhub.search.sources import BASE_RELEASE, usage
 from jendhub.services.site.files import Lines, Page
 from jendhub.services.site.text import (
     ToolLinks,
@@ -180,9 +180,16 @@ def test_the_status_shows_each_generation_and_the_invalid_releases() -> None:
     invalid = InvalidRelease(
         "kit", "2.0.0.0", "0x9", "0.1.2", [PROBLEM], datetime(2026, 10, 15, tzinfo=UTC)
     )
-    assert render_status(StatusView([generation], [invalid], 1, 0), LINKS) == (
+    failed = [
+        FailedJob(3, "app@1.0.0.0", 5, "OpenRouter: a bug"),
+        FailedJob(3, BASE_RELEASE, 5, "Qdrant: a bug"),
+    ]
+    assert render_status(StatusView([generation], failed, [invalid], 1, 0), LINKS) == (
         "Generation 3 (live): Base 0.1.2, vectors d2048-binary, indexer 2, 107 releases,"
         " 56650 definitions\n"
         "  Jobs: 0 queued, 0 running, 107 indexed, 2 superseded, 0 failed\n\n"
+        "Failed releases (2):\n"
+        "  app@1.0.0.0, generation 3, 5 attempts: OpenRouter: a bug\n"
+        "  Base, generation 3, 5 attempts: Qdrant: a bug\n\n"
         f"Invalid releases (1):\n  kit@2.0.0.0 (0x9), Base 0.1.2, 2026-10-15\n{PROBLEM_TEXT}"
     )

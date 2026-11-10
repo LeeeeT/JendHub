@@ -10,14 +10,18 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal, cast, get_args
 
+import httpx
+import psycopg
 from prometheus_client import Counter
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from jendhub.embedding.embedder import Embedder
-from jendhub.errors import JendHubError
+from jendhub.errors import JendHubError, UnavailableError
 from jendhub.hub.store import PackageStore
 from jendhub.indexing.artifacts import Artifacts, build
 from jendhub.indexing.store import LIVE, Generation, IndexStore, Job, Superseded
 from jendhub.json import Json
+from jendhub.remote.openrouter import RETRY_STATUSES
 from jendhub.search.sources import BASE_RELEASE
 from jendhub.uses.failures import LoadError, summary
 from jendhub.vectors.index import Projected, VectorIndex
@@ -35,7 +39,7 @@ MISMATCHES = Counter(
 
 logger = logging.getLogger(__name__)
 
-type Outcome = Literal["done", "superseded", "invalid", "retried", "failed"]
+type Outcome = Literal["done", "superseded", "invalid", "postponed", "retried", "failed"]
 
 OUTCOMES: frozenset[str] = frozenset(get_args(Outcome.__value__))
 
@@ -55,6 +59,21 @@ type Attempter = Callable[[Job], Awaitable[Attempt]]
 
 class IndexingError(JendHubError):
     pass
+
+
+def unavailable(error: Exception) -> bool:
+    match error:
+        case (
+            UnavailableError()
+            | psycopg.OperationalError()
+            | ResponseHandlingException()
+            | httpx.TransportError()
+        ):
+            return True
+        case UnexpectedResponse(status_code=int() as status):
+            return status in RETRY_STATUSES
+        case _:
+            return False
 
 
 def log_mismatches(artifacts: Artifacts) -> None:
@@ -148,10 +167,16 @@ class Worker:
     async def attempt(self, job: Job) -> Attempt:
         try:
             return await self.run(job)
-        except JendHubError as error:
-            return await self.failed(job, str(error))
         except Exception as error:  # noqa: BLE001
-            return await self.failed(job, repr(error))
+            described = str(error) if isinstance(error, JendHubError) else repr(error)
+            if unavailable(error):
+                return await self.postponed(job, described)
+            return await self.failed(job, described)
+
+    async def postponed(self, job: Job, error: str) -> Attempt:
+        logger.warning("indexing %s waits for a service: %s", job.release, error)
+        await self.index.postpone(job, error)
+        return Attempt("postponed")
 
     async def failed(self, job: Job, error: str) -> Attempt:
         logger.warning("indexing %s failed: %s", job.release, error)

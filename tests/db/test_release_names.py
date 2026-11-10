@@ -71,8 +71,7 @@ async def test_migration_preserves_existing_index_and_package_names(
         )
         monkeypatch.setattr(module, "migrations", lambda: scripts)
         assert await module.migrate(connection) == [
-            "0013_release_names.sql",
-            "0014_invalid_dependencies.sql",
+            name for name, _ in scripts if name >= "0013_release_names.sql"
         ]
         for table in ["index_jobs", "highlights", "invalid_releases"]:
             cursor = await connection.execute(

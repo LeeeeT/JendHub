@@ -281,12 +281,19 @@ the live generation from Postgres.
   the indexing on, and the new generation goes live at a later sync, when
   Qdrant reports the collection green. Until then the old generation stays
   live, and it is deleted 10 minutes after the switch.
+- **An unavailable service:** when OpenRouter, Postgres or Qdrant does not
+  answer, or OpenRouter refuses the request because of a rate limit, a quota or
+  credits, the job waits 1, 2, 4, 8 minutes and so on, at most 1 hour. This
+  wait does not use an attempt, so the job never fails because of it. A
+  generation with a waiting job does not go live.
 - **A failed job** waits 1, 2, 4, 8 minutes and so on, at most 1 hour. After 5
   attempts it stops, and `jendhub index retry <generation>` queues it again. A
   job also fails when its worker stops, for example out of memory, during each
   of its 5 attempts. An attempt whose process runs longer than the 15-minute
   lease of the job is killed and fails, because after the lease another worker
-  can take the job. A generation with a failed job does not go live.
+  can take the job. A generation goes live without the releases that failed,
+  and `/status` lists them. Only a failed Base keeps a generation from going
+  live.
 - **A lost Qdrant collection:** `jendhub index restore-vectors` writes it again
   from the embedding cache, with no new embeddings.
 
@@ -420,6 +427,8 @@ dependencies with `uv sync --frozen`, from `pyproject.toml` and `uv.lock`. The
 last stage is `python:3.14.8-slim-trixie` with the dependencies, the indexer
 and `src/jendhub`. It also installs `libgomp1`, because LightGBM needs OpenMP, and
 `ripgrep` for `grep` and `files`. The compose file gives each service its command.
+The image also has the `jendhub` command, so `docker compose exec worker
+jendhub index status` works on the server.
 
 The dev shell does not read `uv.lock`. When you add a dependency, add it to
 `flake.nix` and to `pyproject.toml`, then run `uv lock`.

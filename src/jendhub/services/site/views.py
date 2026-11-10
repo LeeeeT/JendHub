@@ -13,8 +13,10 @@ from jendhub.embedding.memory import MemoryCachedEmbedder
 from jendhub.embedding.remote import RemoteEmbedder
 from jendhub.hub.library import Library
 from jendhub.indexing.status import (
+    FailedJob,
     GenerationStatus,
     InvalidRelease,
+    failed_jobs,
     generation_statuses,
     invalid_releases,
 )
@@ -183,6 +185,7 @@ class FileView:
 @dataclass(frozen=True)
 class StatusView:
     generations: list[GenerationStatus]
+    failed: list[FailedJob]
     invalid: list[InvalidRelease]
     invalid_total: int
     offset: int
@@ -334,7 +337,8 @@ class Site:
 
     async def status(self, offset: int, limit: int) -> StatusView:
         found, total = await invalid_releases(self.pool, offset, limit)
-        return StatusView(await self.generations.get(), found, total, offset)
+        failed = await failed_jobs(self.pool)
+        return StatusView(await self.generations.get(), failed, found, total, offset)
 
     async def overview(self) -> GenerationStatus | None:
         found = [found for found in await self.generations.get() if found.state == "live"]

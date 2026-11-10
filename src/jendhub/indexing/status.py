@@ -45,6 +45,25 @@ class InvalidRelease:
         return self.hash if self.name is None else f"{self.name}@{self.version}"
 
 
+@dataclass(frozen=True)
+class FailedJob:
+    generation: int
+    release: str
+    attempts: int
+    error: str
+
+
+async def failed_jobs(pool: Pool) -> list[FailedJob]:
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            "SELECT j.generation, j.release, j.attempts, coalesce(j.error, '')"
+            " FROM index_jobs j JOIN generations g ON g.id = j.generation"
+            " WHERE j.state = 'failed' AND g.state <> 'retired'"
+            " ORDER BY j.generation, j.release"
+        )
+        return [FailedJob(*row) for row in await cursor.fetchall()]
+
+
 async def generation_statuses(pool: Pool, corpus: str | None) -> list[GenerationStatus]:
     async with pool.connection() as connection:
         cursor = await connection.execute(

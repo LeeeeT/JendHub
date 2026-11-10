@@ -1,19 +1,23 @@
 import asyncio
 from datetime import timedelta
 
+import httpx
 import psycopg
 import pytest
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from jendhub.db.pool import Pool
 from jendhub.embedding.model import Vectors
 from jendhub.hub.base import Base
 from jendhub.hub.store import PackageStore
 from jendhub.indexing import schedule, worker
-from jendhub.indexing.schedule import clean_retired, schedule_live, wait_until_live
+from jendhub.indexing.schedule import clean_retired, promote_ready, schedule_live, wait_until_live
 from jendhub.indexing.store import LIVE, MAX_ATTEMPTS, IndexStore, Job
-from jendhub.indexing.worker import Attempt, IndexingError, Worker
+from jendhub.indexing.worker import Attempt, IndexingError, Worker, unavailable
+from jendhub.remote.openrouter import OpenRouterError, OpenRouterUnavailableError
 from jendhub.search.engine import SearchEngine, Target
 from jendhub.search.ranking import load_model
+from jendhub.search.sources import BASE_RELEASE
 from jendhub.vectors.index import INDEXING_THRESHOLD, VectorConfig, VectorIndex
 from tests.indexing.library_fixture import BASE
 from tests.indexing.live import POLL_SECONDS, WordEmbedder, index_live, seed
@@ -24,6 +28,33 @@ NEW_TAG = "v2.0.39"
 class FailingEmbedder:
     async def embed(self, texts: list[str]) -> Vectors:
         raise RuntimeError(f"no vectors for {len(texts)} texts")
+
+
+class UnavailableEmbedder:
+    async def embed(self, texts: list[str]) -> Vectors:
+        raise OpenRouterUnavailableError(f"OpenRouter: quota exceeded for {len(texts)} texts")
+
+
+def qdrant_answer(status: int) -> UnexpectedResponse:
+    return UnexpectedResponse(status, "", b"", httpx.Headers())
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (OpenRouterUnavailableError("OpenRouter: quota exceeded"), True),
+        (psycopg.OperationalError("the server closed the connection"), True),
+        (httpx.ConnectError("refused"), True),
+        (qdrant_answer(503), True),
+        (OpenRouterError("OpenRouter: bad input"), False),
+        (qdrant_answer(400), False),
+        (RuntimeError("a bug"), False),
+    ],
+)
+def test_only_an_error_of_a_service_makes_it_unavailable(
+    *, error: Exception, expected: bool
+) -> None:
+    assert unavailable(error) == expected
 
 
 async def states(index: IndexStore, corpus: str) -> list[str]:
@@ -165,3 +196,71 @@ async def test_a_base_that_does_not_load_fails_with_its_load_error(
         assert await cursor.fetchone() == (0,)
     assert state == "queued"
     assert error.startswith("Base does not load: expected")
+
+
+async def job_rows(pool: Pool) -> list[tuple[str, int, int, float]]:
+    async with pool.connection() as connection:
+        cursor = await connection.execute(
+            "SELECT state, attempts, postponements,"
+            " extract(epoch FROM run_after - now())::float8 FROM index_jobs"
+        )
+        return await cursor.fetchall()
+
+
+async def test_an_unavailable_service_postpones_a_job_without_an_attempt(
+    pool: Pool, packages: PackageStore, vectors: VectorIndex
+) -> None:
+    await seed(packages)
+    index = IndexStore(pool)
+    await schedule_live(index, packages, vectors)
+    async with pool.connection() as connection:
+        await connection.execute("UPDATE index_jobs SET attempts = %s", (MAX_ATTEMPTS - 1,))
+    worker = Worker(index, packages, vectors, UnavailableEmbedder())
+    for postponements, minutes in [(1, 1), (2, 2), (3, 4)]:
+        while await worker.step():
+            pass
+        for state, attempts, postponed, wait in await job_rows(pool):
+            assert (state, attempts, postponed) == ("queued", MAX_ATTEMPTS - 1, postponements)
+            assert minutes * 60 - 10 < wait <= minutes * 60
+        async with pool.connection() as connection:
+            await connection.execute("UPDATE index_jobs SET run_after = now()")
+
+
+async def fail_job(pool: Pool, release: str) -> None:
+    async with pool.connection() as connection:
+        await connection.execute(
+            "UPDATE index_jobs SET state = 'failed', attempts = %s, error = 'a bug'"
+            " WHERE release = %s",
+            (MAX_ATTEMPTS, release),
+        )
+
+
+async def test_a_failed_release_does_not_keep_the_index_from_going_live(
+    pool: Pool, packages: PackageStore, vectors: VectorIndex
+) -> None:
+    await seed(packages)
+    index = IndexStore(pool)
+    await schedule_live(index, packages, vectors)
+    [generation] = await index.generations(LIVE)
+    await fail_job(pool, "app@1.0.0.0")
+    worker = Worker(index, packages, vectors, WordEmbedder())
+    while await worker.step():
+        pass
+    await wait_until_live(index, vectors, generation, POLL_SECONDS)
+    assert await index.job_states(generation.id) == {"done": 2, "failed": 1}
+
+
+async def test_a_failed_base_keeps_the_index_building(
+    pool: Pool, packages: PackageStore, vectors: VectorIndex
+) -> None:
+    await seed(packages)
+    index = IndexStore(pool)
+    await schedule_live(index, packages, vectors)
+    [generation] = await index.generations(LIVE)
+    await fail_job(pool, BASE_RELEASE)
+    worker = Worker(index, packages, vectors, WordEmbedder())
+    while await worker.step():
+        pass
+    assert await promote_ready(index, vectors, LIVE) is None
+    assert await states(index, LIVE) == ["building"]
+    assert await index.job_states(generation.id) == {"done": 2, "failed": 1}

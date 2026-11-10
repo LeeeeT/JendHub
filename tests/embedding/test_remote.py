@@ -9,7 +9,7 @@ from prometheus_client import REGISTRY
 from jendhub.embedding import remote
 from jendhub.embedding.model import DIMENSIONS, MODEL, PROVIDER
 from jendhub.embedding.remote import RemoteEmbedder
-from jendhub.remote.openrouter import API, OpenRouterError
+from jendhub.remote.openrouter import API, OpenRouterError, OpenRouterUnavailableError
 from tests.embedding.openrouter_fixture import KEY, fake_openrouter
 
 ENDPOINT = f"{API}/embeddings"
@@ -170,6 +170,47 @@ async def test_embed_rejects_a_response_that_is_not_utf8(
     router.post(ENDPOINT).respond(200, content=b"\xff\xfe{")
     with pytest.raises(OpenRouterError, match="200"):
         await embedder.embed(["List.map"])
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(429, json={"error": {"code": 429, "message": "quota exceeded"}}),
+        httpx.Response(200, json={"error": {"code": 502, "message": "Provider returned error"}}),
+        httpx.Response(402, json={"error": {"message": "Insufficient credits"}}),
+        httpx.Response(503, text="unavailable"),
+    ],
+)
+async def test_embed_reports_an_unavailable_service(
+    router: respx.MockRouter, embedder: RemoteEmbedder, response: httpx.Response
+) -> None:
+    router.post(ENDPOINT).mock(return_value=response)
+    with pytest.raises(OpenRouterUnavailableError):
+        await embedder.embed(["List.map"])
+
+
+async def test_embed_reports_a_service_that_does_not_answer_as_unavailable(
+    router: respx.MockRouter, embedder: RemoteEmbedder
+) -> None:
+    router.post(ENDPOINT).mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(OpenRouterUnavailableError):
+        await embedder.embed(["List.map"])
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(400, json={"error": {"code": 400, "message": "input too long"}}),
+        httpx.Response(200, json={"data": []}),
+    ],
+)
+async def test_embed_reports_an_error_of_the_request_as_available(
+    router: respx.MockRouter, embedder: RemoteEmbedder, response: httpx.Response
+) -> None:
+    router.post(ENDPOINT).mock(return_value=response)
+    with pytest.raises(OpenRouterError) as raised:
+        await embedder.embed(["List.map"])
+    assert not isinstance(raised.value, OpenRouterUnavailableError)
 
 
 def tokens() -> float:
