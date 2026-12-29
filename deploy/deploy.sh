@@ -1,5 +1,5 @@
 cd "$(git rev-parse --show-toplevel)"
-target="${JENDHUB_DEPLOY_TARGET:-root@195.63.145.165}"
+target="${JENDHUB_DEPLOY_TARGET:-root@de-2.leeeet.dev}"
 directory="${JENDHUB_DEPLOY_DIRECTORY:-/opt/jendhub}"
 site_url="${JENDHUB_SITE_URL:-https://jend.leeeet.dev}"
 if [ -f .env ]; then

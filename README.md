@@ -358,8 +358,9 @@ The live index holds Base and the latest valid release of each package. The
 status page, `/status`, gives the number of releases and definitions. With
 about 68,000 definitions, the engine answered a query in 87 to 109 ms
 (median) and 132 to 162 ms (p95) when its embedding was in the cache of the
-site, measured in four passes over 30 benchmark queries. The server also runs
-other services and uses swap, so the values change from pass to pass. The name
+site, measured in four passes over 30 benchmark queries. The measurement is
+from an earlier server. That server also ran other services and used swap, so
+the values changed from pass to pass. The name
 scores are the largest part, about 50 ms, and they run in parallel with the
 Postgres read. A new query waits 0.8 to 4 s for the embedding from
 OpenRouter, which is the largest part of the latency. The site waits at most
@@ -490,11 +491,10 @@ Prometheus and a Cloudflare Tunnel. No port is open to the internet:
 `jend.leeeet.dev` to `http://site:8000`. The JendHub services run as an
 unprivileged user. The containers have no memory limits, so a process uses swap
 instead of being killed when memory runs low. Docker keeps at most 3 log files
-of 10 MB for each container. The server has 2 CPUs and 3.3 GiB of RAM, and it
-also runs services that are not part of JendHub. It has a 4 GB `/swapfile`
-with `vm.swappiness=10`. During a full reindex, about 900 MB are in swap.
-When Qdrant's vectors are in swap, a search takes seconds; more RAM is the
-fix.
+of 10 MB for each container. The server is `de-2.leeeet.dev`. It has 2 CPUs and
+3.8 GiB of RAM, and it also runs a relay on ports 80 and 443 that is not part
+of JendHub. It has a 4 GB `/swapfile` with `vm.swappiness=10`. When Qdrant's
+vectors are in swap, a search takes seconds; more RAM is the fix.
 
 `nix run .#deploy` deploys from your machine. Nix runs only on your machine:
 the server needs only Docker. The deploy needs SSH access to the server and
@@ -512,7 +512,7 @@ keeps the Postgres password of the server, or makes one on the first deploy.
 Then `docker compose up --wait` applies the migrations and starts the new
 version, and the previous image is deleted. Like `nix run .#stack -- up`, it
 refuses to start without a live index. `up --fresh` lets the server build its
-own index. Set `JENDHUB_DEPLOY_TARGET` (default `root@195.63.145.165`),
+own index. Set `JENDHUB_DEPLOY_TARGET` (default `root@de-2.leeeet.dev`),
 `JENDHUB_DEPLOY_DIRECTORY` (default `/opt/jendhub`) and `JENDHUB_SITE_URL`
 (default `https://jend.leeeet.dev`) for another server.
 
@@ -520,7 +520,7 @@ Prometheus scrapes the metrics port of each service every 30 s and keeps 30
 days. It has no alert rules. It listens only on the server's loopback address:
 
 ```bash
-ssh -L 9090:127.0.0.1:9090 root@195.63.145.165   # then open http://127.0.0.1:9090
+ssh -L 9090:127.0.0.1:9090 root@de-2.leeeet.dev   # then open http://127.0.0.1:9090
 ```
 
 ## Data
