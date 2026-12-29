@@ -7,9 +7,9 @@ use std::{
 
 use bend2_lsp::{
     analysis::{DocumentSnapshot, Revision},
-    frontend::{Disk, Env, ErrorText, Files, Load, LoadedFile, Meaning, load},
+    frontend::{Disk, Env, ErrorText, Files, Load, Meaning, load},
     highlight::{Class, Highlight, highlights},
-    semantic::{Identity, Semantics},
+    semantic::{self, DeclarationKind, Identity, Library, Semantics, Target},
 };
 use serde::{Deserialize, Serialize};
 
@@ -70,89 +70,42 @@ struct Declaration {
     name: String,
 }
 
-fn text(file: &LoadedFile, beg: usize, end: usize) -> String {
-    String::from_utf16_lossy(file.parsed.get(beg..end).unwrap_or(&[]))
-}
-
-/// The definition that each book key of a load names, by the key and by
-/// whether it is a constructor's. A constructor names the type that declares
-/// it, since a type and its constructors are one definition.
-fn declarations(loaded: &Load) -> HashMap<(String, bool), Declaration> {
-    let mut out = HashMap::new();
-    for file in &loaded.files {
-        for occurrence in &file.occurrences {
-            if let Meaning::Declaration { key, ctr: false } = &occurrence.meaning {
-                let name = text(file, occurrence.span.beg, occurrence.span.end);
-                let file = file.real.clone();
-                out.insert((key.clone(), false), Declaration { file, name });
-            }
-        }
-    }
-    for file in &loaded.files {
-        for occurrence in &file.occurrences {
-            if let Meaning::Declaration { key, ctr: true } = &occurrence.meaning
-                && let Some(owner) = loaded
-                    .tlds
-                    .get(occurrence.tld)
-                    .and_then(|tld| tld.name.clone())
-                    .and_then(|name| out.get(&(name, false)).cloned())
-            {
-                out.insert((key.clone(), true), owner);
-            }
-        }
-    }
-    out
-}
-
-fn uses(loaded: &Load) -> BTreeSet<Use> {
+/// The uses between definitions that the names of the entry make.
+fn uses(semantics: &Semantics) -> BTreeSet<Use> {
     let mut found = BTreeSet::new();
-    let Some(entry) = loaded
-        .entry
-        .as_ref()
-        .and_then(|path| loaded.files.iter().rfind(|file| file.real == *path))
-    else {
+    let Some(entry) = semantics.entry() else {
         return found;
     };
-    let declared = declarations(loaded);
-    for occurrence in &entry.occurrences {
-        let Meaning::Global { key, ctr } = &occurrence.meaning else {
+    for name in &entry.names {
+        if !matches!(name.meaning, Meaning::Global { .. }) {
+            continue;
+        }
+        let Target::Global(identity) = semantics.target(name) else {
             continue;
         };
-        let owner = loaded
-            .tlds
-            .get(occurrence.tld)
-            .and_then(|tld| tld.name.clone())
-            .and_then(|name| declared.get(&(name, false)));
-        let (Some(from), Some(to)) = (owner, declared.get(&(key.clone(), *ctr))) else {
+        let (Some(from), Some(to)) = (
+            semantics.holder(name.tld).map(declaration),
+            definition(semantics, &identity),
+        ) else {
             continue;
         };
         if from != to {
-            found.insert(Use {
-                from: from.clone(),
-                to: to.clone(),
-            });
+            found.insert(Use { from, to });
         }
     }
     found
 }
 
 /// The names of the top-level declarations of the entry, without constructors.
-fn entry_declarations(loaded: &Load) -> BTreeSet<String> {
-    loaded
-        .entry
-        .as_ref()
-        .and_then(|path| loaded.files.iter().rfind(|file| file.real == *path))
-        .map(|entry| {
-            entry
-                .occurrences
-                .iter()
-                .filter(|occurrence| {
-                    matches!(occurrence.meaning, Meaning::Declaration { ctr: false, .. })
-                })
-                .map(|occurrence| text(entry, occurrence.span.beg, occurrence.span.end))
-                .collect()
-        })
-        .unwrap_or_default()
+fn entry_declarations(semantics: &Semantics) -> BTreeSet<String> {
+    let Some(entry) = semantics.entry() else {
+        return BTreeSet::new();
+    };
+    semantics
+        .declarations_in(&entry.path)
+        .filter(|found| found.kind != DeclarationKind::Constructor)
+        .map(|found| found.identity.name.clone())
+        .collect()
 }
 
 fn line_at(source: &str, offset: usize) -> usize {
@@ -250,24 +203,25 @@ fn lines(source: &str, found: &[(Highlight, Option<usize>)]) -> Vec<Vec<Span>> {
 /// type of a constructor, since a type and its constructors are one
 /// definition.
 fn definition(semantics: &Semantics, identity: &Identity) -> Option<Declaration> {
-    let found = semantics.declaration(identity)?;
-    let holder = semantics.holder(found.tld)?;
-    Some(Declaration {
-        file: holder.identity.path.to_string_lossy().into_owned(),
-        name: holder.identity.name.clone(),
-    })
+    semantics.definition(identity).map(declaration)
+}
+
+fn declaration(found: &semantic::Declaration) -> Declaration {
+    Declaration {
+        file: found.identity.path.to_string_lossy().into_owned(),
+        name: found.identity.name.clone(),
+    }
 }
 
 /// The highlights of an entry, by the names of its load. An entry that the
 /// load does not reach gets only the highlights of its tokens.
-fn entry_highlights(loaded: Load, path: &str) -> Highlighted {
-    let semantics = Semantics::new(loaded);
+fn entry_highlights(semantics: &Semantics, path: &str) -> Highlighted {
     let source = match semantics.entry() {
         Some(entry) => entry.source.clone(),
         None => Disk.read(Path::new(path)).unwrap_or_default(),
     };
     let snapshot = DocumentSnapshot::new(Revision(0), source);
-    let found = highlights(&snapshot.syntax, semantics.entry().map(|_| &semantics));
+    let found = highlights(&snapshot.syntax, semantics.entry().map(|_| semantics));
     let mut targets = Vec::new();
     let mut indices = HashMap::new();
     let found: Vec<_> = found
@@ -276,7 +230,7 @@ fn entry_highlights(loaded: Load, path: &str) -> Highlighted {
             let target = highlight
                 .target
                 .as_ref()
-                .and_then(|identity| definition(&semantics, identity))
+                .and_then(|identity| definition(semantics, identity))
                 .map(|declaration| {
                     *indices.entry(declaration.clone()).or_insert_with(|| {
                         targets.push(declaration);
@@ -308,13 +262,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         base: real(&request.base),
         hub: "https://hub.bend-lang.com".to_owned(),
     };
+    let mut library = Library::new(&Disk, &env);
     let mut output = io::stdout().lock();
     for entry in request.entries {
-        let loaded = load(&Disk, &env, &entry);
-        let declarations = entry_declarations(&loaded);
-        let uses = uses(&loaded);
-        let error = failure(&loaded);
-        let highlighted = entry_highlights(loaded, &entry);
+        let (error, semantics) = library.load(&entry).map_or_else(
+            || {
+                let loaded = load(&Disk, &env, &entry);
+                (failure(&loaded), Semantics::new(loaded))
+            },
+            |semantics| (None, semantics),
+        );
+        let highlighted = entry_highlights(&semantics, &entry);
         serde_json::to_writer(
             &mut output,
             &Entry {
@@ -322,8 +280,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 targets: highlighted.targets,
                 path: entry,
                 error,
-                declarations,
-                uses,
+                declarations: entry_declarations(&semantics),
+                uses: uses(&semantics),
             },
         )?;
         output.write_all(b"\n")?;
@@ -366,8 +324,12 @@ mod tests {
             load(&Disk, &env, entry)
         }
 
+        fn semantics(&self, entry: &str) -> Semantics {
+            Semantics::new(self.load(entry))
+        }
+
         fn uses(&self, entry: &str) -> Vec<(String, String, String, String)> {
-            uses(&self.load(entry))
+            uses(&self.semantics(entry))
                 .into_iter()
                 .map(|found| {
                     (
@@ -497,7 +459,7 @@ mod tests {
             "lib/0xaa/main.bend",
             "import Base\n\ntype Shape is Data:\n  Circle{radius: Nat}\n\ndef area(s: Shape) -> Nat:\n  Zero{}\n",
         );
-        let found = entry_declarations(&fixture.load(&main));
+        let found = entry_declarations(&fixture.semantics(&main));
         assert_eq!(found, ["Shape".to_owned(), "area".to_owned()].into());
     }
 
@@ -541,7 +503,7 @@ mod tests {
             "lib/0xaa/main.bend",
             "import Base\n\n# “quoted”\ndef root(x: Nat) -> Nat:\n  x\n",
         );
-        let found = entry_highlights(fixture.load(&main), &main).lines;
+        let found = entry_highlights(&fixture.semantics(&main), &main).lines;
         assert_eq!(found.len(), 5);
         assert_eq!(found[1], vec![]);
         assert_eq!(found[2], vec![Span(0, 10, "comment", false, None)]);
@@ -557,7 +519,7 @@ mod tests {
             "lib/0xaa/main.bend",
             "import Base\nimport ./missing.bend as M\n\ndef root(x: Nat) -> Nat:\n  x\n",
         );
-        let found = entry_highlights(fixture.load(&main), &main);
+        let found = entry_highlights(&fixture.semantics(&main), &main);
         assert!(found.lines[3].contains(&Span(0, 3, "keyword", false, None)));
         assert!(found.lines[3].iter().all(|span| span.2 != "function"));
         assert_eq!(found.targets, Vec::<Declaration>::new());
@@ -596,7 +558,7 @@ mod tests {
             "import Base\nimport ./shapes.bend as S\n\ndef root(x: Nat) -> S.Shape:\n  S.Circle{x}\n",
         );
         let base = real(&fixture.root.join("base.bend").to_string_lossy());
-        let found = entry_highlights(fixture.load(&main), &main);
+        let found = entry_highlights(&fixture.semantics(&main), &main);
         let target = |line: usize, column: usize| {
             found.lines[line]
                 .iter()
