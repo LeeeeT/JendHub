@@ -69,22 +69,21 @@ async def generation_statuses(pool: Pool, corpus: str | None) -> list[Generation
         cursor = await connection.execute(
             "SELECT g.id, g.corpus, g.state, g.base_tag, g.dimensions, g.quantization,"
             " g.indexer_version, g.created_at,"
-            " size.releases, size.definitions,"
-            " count(j.release) FILTER (WHERE j.state = 'queued'),"
-            " count(j.release) FILTER (WHERE j.state = 'running'),"
-            " count(j.release) FILTER (WHERE j.state = 'done'),"
-            " count(j.release) FILTER (WHERE j.state = 'superseded'),"
-            " count(j.release) FILTER (WHERE j.state = 'invalid'),"
-            " count(j.release) FILTER (WHERE j.state = 'failed')"
-            " FROM generations g"
-            " CROSS JOIN LATERAL ("
-            "   SELECT (SELECT count(DISTINCT h.release) FROM highlights h"
-            "   WHERE h.generation = g.id) AS releases,"
-            "   (SELECT count(*) FROM definitions d WHERE d.generation = g.id) AS definitions"
-            " ) size"
-            " LEFT JOIN index_jobs j ON j.generation = g.id"
+            " (SELECT count(DISTINCT h.release) FROM highlights h WHERE h.generation = g.id),"
+            " (SELECT count(*) FROM definitions d WHERE d.generation = g.id),"
+            " jobs.*"
+            " FROM generations g CROSS JOIN LATERAL ("
+            " SELECT"
+            " count(*) FILTER (WHERE j.state = 'queued'),"
+            " count(*) FILTER (WHERE j.state = 'running'),"
+            " count(*) FILTER (WHERE j.state = 'done'),"
+            " count(*) FILTER (WHERE j.state = 'superseded'),"
+            " count(*) FILTER (WHERE j.state = 'invalid'),"
+            " count(*) FILTER (WHERE j.state = 'failed')"
+            " FROM index_jobs j WHERE j.generation = g.id"
+            " ) jobs"
             " WHERE g.state <> 'retired' AND (%(corpus)s::text IS NULL OR g.corpus = %(corpus)s)"
-            " GROUP BY g.id, size.releases, size.definitions ORDER BY g.id",
+            " ORDER BY g.id",
             {"corpus": corpus},
         )
         rows = await cursor.fetchall()

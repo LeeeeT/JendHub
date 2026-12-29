@@ -9,7 +9,7 @@ from jendhub.hub.base import Base
 from jendhub.hub.store import PackageStore
 from jendhub.indexing.artifacts import build
 from jendhub.indexing.schedule import schedule_live
-from jendhub.indexing.status import generation_statuses
+from jendhub.indexing.status import JobCounts, generation_statuses
 from jendhub.indexing.store import LIVE, IndexStore
 from jendhub.indexing.worker import Worker
 from jendhub.search.engine import SearchEngine
@@ -183,6 +183,8 @@ async def test_the_status_counts_a_release_that_declares_nothing(
     await index_live(packages, vectors)
     [status] = await generation_statuses(pool, LIVE)
     assert status.releases == 2
+    assert status.definitions == len(await ids(pool, status.id))
+    assert status.jobs == JobCounts(queued=0, running=0, done=2, superseded=0, invalid=0, failed=0)
 
 
 BROKEN = "import Base\n\ntype Nat is Data:\n  Zero{}\n"
