@@ -1,9 +1,12 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 
+import httpx
 from qdrant_client import AsyncQdrantClient, models
+from qdrant_client.conversions.common_types import QueryResponse
+from qdrant_client.http.exceptions import ResponseHandlingException
 
 from jendhub.embedding.model import Vectors, normalized
 from jendhub.settings import QdrantSettings
@@ -119,6 +122,15 @@ class Scope:
         return models.Filter(must=conditions)
 
 
+class Query(TypedDict):
+    query: list[float]
+    using: VectorName
+    query_filter: models.Filter | None
+    search_params: models.SearchParams
+    limit: int
+    with_payload: bool | list[str]
+
+
 def having(points: list[int]) -> models.Filter:
     return models.Filter(must=[models.HasIdCondition(has_id=list[models.ExtendedPointId](points))])
 
@@ -232,6 +244,14 @@ class VectorIndex:
             wait=True,
         )
 
+    async def query(self, name: str, **arguments: Unpack[Query]) -> QueryResponse:
+        try:
+            return await self.client.query_points(name, **arguments)
+        except ResponseHandlingException as error:
+            if not isinstance(error.source, httpx.NetworkError | httpx.RemoteProtocolError):
+                raise
+            return await self.client.query_points(name, **arguments)
+
     async def search(
         self,
         name: str,
@@ -240,7 +260,7 @@ class VectorIndex:
         limit: int,
         scope: Scope | None = None,
     ) -> list[Neighbor]:
-        response = await self.client.query_points(
+        response = await self.query(
             name,
             query=config.project(vector.reshape(1, -1))[0].tolist(),
             using=CODE,
@@ -270,7 +290,7 @@ class VectorIndex:
     ) -> dict[int, float]:
         if not points:
             return {}
-        response = await self.client.query_points(
+        response = await self.query(
             name,
             query=config.project(vector.reshape(1, -1))[0].tolist(),
             using=using,

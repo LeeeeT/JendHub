@@ -1,8 +1,12 @@
 from collections.abc import AsyncGenerator
 from itertools import count
 
+import httpx
 import numpy as np
 import pytest
+from qdrant_client import AsyncQdrantClient
+from qdrant_client.conversions.common_types import QueryResponse
+from qdrant_client.http.exceptions import ResponseHandlingException
 
 from jendhub.embedding.model import Vectors
 from jendhub.settings import QdrantSettings
@@ -111,3 +115,28 @@ async def test_upsert_projects_only_the_current_batch(
     await index.upsert(name, config, projected([1, 2, 3, 4, 5], basis(5)), "release")
     assert sizes == [2, 2, 2, 2, 1, 1]
     assert await index.release_size(name, "release") == 5
+
+
+class DroppingClient(AsyncQdrantClient):
+    def __init__(self, failures: list[Exception]) -> None:
+        super().__init__(location=":memory:")
+        self.failures = failures
+
+    async def query_points(self, *_: object, **__: object) -> QueryResponse:
+        if self.failures:
+            raise ResponseHandlingException(self.failures.pop())
+        return QueryResponse(points=[])
+
+
+@pytest.mark.parametrize("error", [httpx.ReadError(""), httpx.RemoteProtocolError("")])
+async def test_a_search_asks_again_after_a_dropped_connection(error: Exception) -> None:
+    config = CONFIGS[0]
+    assert await VectorIndex(DroppingClient([error])).search("x", config, basis(1)[0], 5) == []
+    with pytest.raises(ResponseHandlingException):
+        await VectorIndex(DroppingClient([error, error])).search("x", config, basis(1)[0], 5)
+
+
+async def test_a_search_does_not_ask_again_after_a_timeout() -> None:
+    index = VectorIndex(DroppingClient([httpx.ReadTimeout("")]))
+    with pytest.raises(ResponseHandlingException):
+        await index.search("x", CONFIGS[0], basis(1)[0], 5)

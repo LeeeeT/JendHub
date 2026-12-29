@@ -43,12 +43,13 @@ def service_app(name: str, lifespan: Lifespan, ready: Readiness) -> FastAPI:
     @app.middleware("http")
     async def measure(request: Request, call_next: Endpoint) -> Response:
         start = time.perf_counter()
-        response = await call_next(request)
-        route = request.scope.get("route")
-        path = getattr(route, "path", "unknown")
-        REQUEST_SECONDS.labels(name, path, str(response.status_code)).observe(
-            time.perf_counter() - start
-        )
+        status = 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+        finally:
+            path = getattr(request.scope.get("route"), "path", "unknown")
+            REQUEST_SECONDS.labels(name, path, str(status)).observe(time.perf_counter() - start)
         response.headers.update(SECURITY_HEADERS)
         return response
 
