@@ -326,7 +326,8 @@ def index_routes(running: Running[Site], limited: Guard) -> APIRouter:
 
     @router.get("/files/{release}/{path:path}")
     async def file(release: str, path: str, lines: str | None = None) -> Response:
-        found = await running.get().file(release, path)
+        site = running.get()
+        found = await site.file(release, path)
 
         def shown() -> Response:
             return page(
@@ -336,7 +337,7 @@ def index_routes(running: Running[Site], limited: Guard) -> APIRouter:
                 alternate=RELATIVE.read(f"{found.release}/{found.path}"),
             )
 
-        return await asyncio.to_thread(shown)
+        return await site.rendered.run(shown)
 
     @router.get("/status")
     async def status(request: Request, invalid_releases_offset: Offset = 0) -> Response:

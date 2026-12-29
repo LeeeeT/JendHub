@@ -2,9 +2,12 @@ import asyncio
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 
 RENDERS = 2
+THREADS = 2 * RENDERS
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,13 @@ class RenderedFiles:
     )
     size: int = 0
     slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(RENDERS))
+    threads: ThreadPoolExecutor = field(
+        default_factory=lambda: ThreadPoolExecutor(THREADS, thread_name_prefix="render")
+    )
+
+    async def run[**P, T](self, step: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self.threads, partial(step, *args, **kwargs))
 
     async def get(self, key: FileKey, render: Render) -> RenderedFile:
         found = self.kept.get(key)

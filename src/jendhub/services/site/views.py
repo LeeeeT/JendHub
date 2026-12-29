@@ -364,10 +364,10 @@ class Site:
             stored = await read_file_highlights(
                 connection, generation, found.indexed_release, found.module
             )
-        highlights = await asyncio.to_thread(parsed_lines, stored)
+        highlights = await self.rendered.run(parsed_lines, stored)
         links = Links(await self.extents(highlights or []), declarations=True)
-        lines = await asyncio.to_thread(file_lines, found, highlights, links)
-        code = await asyncio.to_thread(source_code, lines)
+        lines = await self.rendered.run(file_lines, found, highlights, links)
+        code = await self.rendered.run(source_code, lines)
         return RenderedFile(found.release, found.hash, found.path, len(lines), definitions, code)
 
     async def extents(self, lines: Iterable[list[Highlight[str]]]) -> dict[str, Extent]:

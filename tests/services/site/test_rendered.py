@@ -1,4 +1,5 @@
 import asyncio
+import threading
 
 import pytest
 
@@ -66,3 +67,14 @@ async def test_a_waiting_request_survives_one_that_stops() -> None:
     stopped.cancel()
     assert (await waiting).path == "a"
     assert calls == ["a"]
+
+
+async def test_slow_renders_leave_the_default_threads_free() -> None:
+    files = RenderedFiles(60, 100)
+    release = threading.Event()
+    slow = [asyncio.create_task(files.run(release.wait, 10)) for _ in range(50)]
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "free"), 5) == "free"
+    finally:
+        release.set()
+    assert all(await asyncio.gather(*slow))
