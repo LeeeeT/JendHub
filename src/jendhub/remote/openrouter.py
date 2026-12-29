@@ -14,7 +14,7 @@ from jendhub.settings import OpenRouterSettings
 
 API = "https://openrouter.ai/api/v1"
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
-UNAVAILABLE_STATUSES = RETRY_STATUSES | {401, 402}
+UNAVAILABLE_STATUSES = RETRY_STATUSES | {401, 402, 404}
 
 
 @dataclass(frozen=True)

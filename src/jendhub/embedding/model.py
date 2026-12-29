@@ -4,9 +4,8 @@ import numpy as np
 import numpy.typing as npt
 
 MODEL = "qwen/qwen3-embedding-8b"
-PROVIDER = "nebius"
+PROVIDERS = ("primeintellect/bf16", "siliconflow/fp8")
 DIMENSIONS = 4096
-CACHE_KEY = f"{PROVIDER}/{MODEL}"
 
 type Vectors = npt.NDArray[np.float32]
 

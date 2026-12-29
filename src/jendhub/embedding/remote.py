@@ -4,7 +4,7 @@ import logging
 import numpy as np
 from prometheus_client import Counter
 
-from jendhub.embedding.model import DIMENSIONS, MODEL, PROVIDER, Vectors, empty
+from jendhub.embedding.model import DIMENSIONS, MODEL, PROVIDERS, Vectors, empty
 from jendhub.json import Json
 from jendhub.remote.openrouter import OpenRouter, OpenRouterError, Usage, for_each
 
@@ -46,11 +46,12 @@ def parse_response(body: Json, count: int) -> Vectors:
 
 
 def request(texts: list[str]) -> dict[str, Json]:
+    providers = list[Json](PROVIDERS)
     return {
         "model": MODEL,
         "input": list[Json](texts),
         "encoding_format": "float",
-        "provider": {"only": [PROVIDER], "allow_fallbacks": False},
+        "provider": {"order": providers, "only": providers},
     }
 
 

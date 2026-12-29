@@ -282,8 +282,8 @@ the live generation from Postgres.
   Qdrant reports the collection green. Until then the old generation stays
   live, and it is deleted 10 minutes after the switch.
 - **An unavailable service:** when OpenRouter, Postgres or Qdrant does not
-  answer, or OpenRouter refuses the request because of a rate limit, a quota or
-  credits, the job waits 1, 2, 4, 8 minutes and so on, at most 1 hour. This
+  answer, or OpenRouter refuses the request because of a rate limit, a quota,
+  credits or a missing provider, the job waits 1, 2, 4, 8 minutes and so on, at most 1 hour. This
   wait does not use an attempt, so the job never fails because of it. A
   generation with a waiting job does not go live.
 - **A failed job** waits 1, 2, 4, 8 minutes and so on, at most 1 hour. After 5
@@ -614,16 +614,23 @@ this table. The tests in `tests` have the same layout.
 
 | Job | Model | Provider | Notes |
 |---|---|---|---|
-| Embeddings | `qwen/qwen3-embedding-8b`, 4096 dimensions | Nebius, pinned | All cached vectors must come from one provider. |
+| Embeddings | `qwen/qwen3-embedding-8b`, 4096 dimensions | `primeintellect/bf16`, then `siliconflow/fp8` | The providers must give the same vectors. |
 | Enrichment | `deepseek/deepseek-v4-flash-0731`, no reasoning | `deepinfra/fp8`, then `parasail/fp8` and `digitalocean` | Only for lab pipelines. |
 | Benchmark judge | `openai/gpt-6-luna`, medium reasoning | OpenAI, pinned | |
 
-The pin keeps the vectors of queries and definitions comparable. OpenRouter
-also offers DeepInfra and SiliconFlow (fp8) for this model. A test embedded the
-500 benchmark queries with each and ranked them against the Nebius index.
-SiliconFlow vectors have a cosine of 0.9999 to the Nebius vectors and lose
-0.001 nDCG. DeepInfra vectors have a cosine of 0.997 and lose 0.008, and only
-96% of the queries keep their first result.
+The vectors of queries and definitions must be comparable, so JendHub uses only
+providers that give the same vectors. The first stored vectors came from Nebius,
+which no longer offers this model on OpenRouter. A test embedded 320 stored
+definitions again with each provider. It then searched 7,533 stored vectors.
+
+| Provider | Mean cosine to the stored vectors | Same first result |
+|---|---|---|
+| PrimeIntellect (bf16) | 0.9999 | 99.4% |
+| SiliconFlow (fp8) | 0.9999 | 98.8% |
+| DeepInfra | 0.997 | 91.6% |
+
+JendHub does not use DeepInfra, because its vectors differ too much. Run this
+test before you add a provider.
 
 Queries get the Qwen3 instruction format: `Instruct: <task>\nQuery:<query>`.
 Documents get no instruction.

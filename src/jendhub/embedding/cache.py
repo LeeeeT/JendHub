@@ -2,11 +2,11 @@ import numpy as np
 
 from jendhub.db.pool import Pool
 from jendhub.embedding.embedder import Embedder
-from jendhub.embedding.model import CACHE_KEY, DIMENSIONS, Vectors, digest, empty
+from jendhub.embedding.model import DIMENSIONS, MODEL, Vectors, digest, empty
 
 
 class EmbeddingCache:
-    def __init__(self, pool: Pool, model: str = CACHE_KEY) -> None:
+    def __init__(self, pool: Pool, model: str = MODEL) -> None:
         self.pool = pool
         self.model = model
 

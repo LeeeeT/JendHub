@@ -7,7 +7,7 @@ import respx
 from prometheus_client import REGISTRY
 
 from jendhub.embedding import remote
-from jendhub.embedding.model import DIMENSIONS, MODEL, PROVIDER
+from jendhub.embedding.model import DIMENSIONS, MODEL, PROVIDERS
 from jendhub.embedding.remote import RemoteEmbedder
 from jendhub.remote.openrouter import API, OpenRouterError, OpenRouterUnavailableError
 from tests.embedding.openrouter_fixture import KEY, fake_openrouter
@@ -45,7 +45,7 @@ async def test_embed_returns_the_vectors_in_input_order(
     assert vectors[1][0] == 1.0
 
 
-async def test_embed_pins_the_model_and_the_provider(
+async def test_embed_pins_the_model_and_the_interchangeable_providers(
     router: respx.MockRouter, embedder: RemoteEmbedder
 ) -> None:
     route = router.post(ENDPOINT).mock(side_effect=embed_by_axis)
@@ -53,7 +53,7 @@ async def test_embed_pins_the_model_and_the_provider(
     request = route.calls.last.request
     body = json.loads(request.content)
     assert body["model"] == MODEL
-    assert body["provider"] == {"only": [PROVIDER], "allow_fallbacks": False}
+    assert body["provider"] == {"order": list(PROVIDERS), "only": list(PROVIDERS)}
     assert request.headers["authorization"] == f"Bearer {KEY}"
 
 
@@ -178,6 +178,7 @@ async def test_embed_rejects_a_response_that_is_not_utf8(
         httpx.Response(429, json={"error": {"code": 429, "message": "quota exceeded"}}),
         httpx.Response(200, json={"error": {"code": 502, "message": "Provider returned error"}}),
         httpx.Response(402, json={"error": {"message": "Insufficient credits"}}),
+        httpx.Response(404, json={"error": {"code": 404, "message": "No endpoints found"}}),
         httpx.Response(503, text="unavailable"),
     ],
 )
