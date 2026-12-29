@@ -8,6 +8,8 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 import httpx
 import pytest
 from fastapi import FastAPI
+from prometheus_client import REGISTRY
+from psycopg_pool import PoolTimeout
 
 from jendhub.db.pool import Pool, open_pool
 from jendhub.embedding.embedder import Embedder
@@ -18,6 +20,8 @@ from jendhub.hub.store import PackageStore
 from jendhub.remote.openrouter import OpenRouterError
 from jendhub.search import filters
 from jendhub.search.ranking import load_model
+from jendhub.search.sources import SourceFile
+from jendhub.services.site import pages, views
 from jendhub.services.site.app import create_app
 from jendhub.services.site.box import FILTERS
 from jendhub.services.site.pages import ASSETS, SCRIPT
@@ -718,6 +722,53 @@ async def test_every_answer_has_the_security_headers(site: httpx.AsyncClient) ->
         assert headers["referrer-policy"] == "no-referrer"
         assert "script-src 'self'" in headers["content-security-policy"]
         assert "style-src 'self'" in headers["content-security-policy"]
+
+
+async def test_a_file_page_is_rendered_once_for_all_its_line_ranges(
+    site: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rendered: list[str] = []
+
+    def counted(file: SourceFile, *rest: object) -> object:
+        rendered.append(file.path)
+        return pages.file_lines(file, *rest)  # pyright: ignore[reportArgumentType]
+
+    monkeypatch.setattr(views, "file_lines", counted)
+    path = "/files/app@1.0.0.0/main.bend"
+    shown = await asyncio.gather(*(site.get(f"{path}?lines={n}-{n + 1}") for n in range(1, 5)))
+    assert rendered == ["main.bend"]
+    for number, page in enumerate(shown, start=1):
+        marked = re.findall(r'<span class="line marked" id="L(\d+)">', page.text)
+        assert marked == [str(number), str(number + 1)]
+    assert "marked" not in (await site.get(path)).text
+
+
+async def test_a_busy_database_is_a_503(
+    site: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def exhausted(*_: object) -> None:
+        raise PoolTimeout("couldn't get a connection after 30.00 sec")
+
+    monkeypatch.setattr(views, "read_file", exhausted)
+    busy = await site.get("/files/app@1.0.0.0/main.bend")
+    assert busy.status_code == httpx.codes.SERVICE_UNAVAILABLE
+    assert busy.headers["retry-after"] == "5"
+    assert "JendHub is busy" in busy.text
+
+
+async def test_a_failed_request_is_counted_as_a_500(
+    site: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_: object) -> None:
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(views, "read_file", broken)
+    labels = {"service": "site", "route": "/files/{release}/{path:path}", "status": "500"}
+    name = "jendhub_http_request_seconds_count"
+    before = REGISTRY.get_sample_value(name, labels) or 0
+    with pytest.raises(RuntimeError, match="broken"):
+        await site.get("/files/app@1.0.0.0/main.bend")
+    assert REGISTRY.get_sample_value(name, labels) == before + 1
 
 
 async def test_the_metrics_are_not_on_the_public_port(site: httpx.AsyncClient) -> None:

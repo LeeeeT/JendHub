@@ -35,6 +35,7 @@ from jendhub.search.filters import (
 from jendhub.search.highlights import (
     Extent,
     LineHighlights,
+    parsed_lines,
     read_extents,
     read_file_highlights,
     read_head_highlights,
@@ -46,7 +47,6 @@ from jendhub.search.ranking import Model, load_model
 from jendhub.search.searches import Caller, Search, record_search
 from jendhub.search.sources import (
     ReleaseFiles,
-    SourceFile,
     Usage,
     count_definitions,
     definition_id,
@@ -72,6 +72,8 @@ from jendhub.services.site.files import (
     locate,
     read_lines,
 )
+from jendhub.services.site.pages import Links, file_lines, source_code
+from jendhub.services.site.rendered import FileKey, RenderedFile, RenderedFiles
 from jendhub.settings import (
     DatabaseSettings,
     LibrarySettings,
@@ -176,13 +178,6 @@ class PackageView:
 
 
 @dataclass(frozen=True)
-class FileView:
-    file: SourceFile
-    definitions: int
-    highlights: LineHighlights | None
-
-
-@dataclass(frozen=True)
 class StatusView:
     generations: list[GenerationStatus]
     failed: list[FailedJob]
@@ -197,6 +192,7 @@ class Site:
     live: LiveTarget
     generations: Generations
     origin: str
+    rendered: RenderedFiles
     ripgreps: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(RIPGREPS))
 
     @property
@@ -350,23 +346,29 @@ class Site:
             raise HTTPException(404, f"The store has no release “{release}”.")
         return found
 
-    async def source(self, release: str, path: str) -> SourceFile:
-        found = await read_file(self.pool, self.library, self.target().generation, release, path)
+    async def file(self, release: str, path: str) -> RenderedFile:
+        generation = self.target().generation
+        return await self.rendered.get(
+            FileKey(generation, release, path),
+            lambda: self.render_file(generation, release, path),
+        )
+
+    async def render_file(self, generation: int, release: str, path: str) -> RenderedFile:
+        found = await read_file(self.pool, self.library, generation, release, path)
         if found is None:
             raise HTTPException(404, f"The store has no file “{release}/{path}”.")
-        return found
-
-    async def file(self, release: str, path: str) -> FileView:
-        found = await self.source(release, path)
-        generation = self.target().generation
         async with self.pool.connection() as connection:
             definitions = await count_definitions(
                 connection, generation, found.indexed_release, found.module
             )
-            highlights = await read_file_highlights(
+            stored = await read_file_highlights(
                 connection, generation, found.indexed_release, found.module
             )
-        return FileView(found, definitions, highlights)
+        highlights = await asyncio.to_thread(parsed_lines, stored)
+        links = Links(await self.extents(highlights or []), declarations=True)
+        lines = await asyncio.to_thread(file_lines, found, highlights, links)
+        code = await asyncio.to_thread(source_code, lines)
+        return RenderedFile(found.release, found.hash, found.path, len(lines), definitions, code)
 
     async def extents(self, lines: Iterable[list[Highlight[str]]]) -> dict[str, Extent]:
         async with self.pool.connection() as connection:

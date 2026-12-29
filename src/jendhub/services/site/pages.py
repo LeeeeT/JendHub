@@ -10,6 +10,7 @@ from urllib.parse import quote, urlencode
 from fastapi import Request
 from fastapi.responses import HTMLResponse
 from jinja2 import Environment, PackageLoader, StrictUndefined, select_autoescape
+from markupsafe import Markup
 
 from jendhub.indexing.status import GenerationStatus
 from jendhub.search.definitions import DefinitionDetail
@@ -27,6 +28,8 @@ IMPORT = re.compile(r"^(import )([^./\s]\S*/\S+\.bend)( as .*)$")
 BASE_IMPORT = re.compile(r"^(import )(Base)(\s*)$")
 HEAD_LINES = 12
 CUT = "  …"
+LINE_OPEN = b'<span class="line"'
+MARKED_OPEN = b'<span class="line marked"'
 DECLARED = frozenset({"function", "type", "constructor", "namespace"})
 STYLED = frozenset({"keyword", "comment", "string", "number", "function", "type", "constructor"})
 COUNTS: list[tuple[str, Callable[[GenerationStatus], int]]] = [
@@ -239,6 +242,23 @@ def file_lines(
         source_line(line, [] if found is None else found[index], links, file.shown(line))
         for index, line in enumerate(lines)
     ]
+
+
+def source_code(lines: list[SourceLine]) -> bytes:
+    return TEMPLATES.get_template("source.html").render(lines=lines).encode()
+
+
+def line_start(code: bytes, number: int) -> int:
+    found = code.find(LINE_OPEN + b' id="L%d">' % number)
+    return len(code) if found < 0 else found
+
+
+def marked_code(code: bytes, marked: range) -> Markup:
+    if marked:
+        first, last = line_start(code, marked.start), line_start(code, marked.stop)
+        inside = code[first:last].replace(LINE_OPEN, MARKED_OPEN)
+        code = b"".join((code[:first], inside, code[last:]))
+    return Markup(code.decode())  # noqa: S704
 
 
 def import_lines(

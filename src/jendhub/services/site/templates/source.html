@@ -1,0 +1,2 @@
+{% for line in lines %}<span class="line" id="L{{ loop.index }}"><a class="n" href="#L{{ loop.index }}">{{ loop.index }}</a>{{ macros.code(line) }}
+</span>{% endfor %}

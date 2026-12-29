@@ -245,7 +245,8 @@ job) on its port, and `/metrics` for Prometheus on the internal port 9000 only.
 The services log JSON lines. Each response has `X-Content-Type-Options`,
 `Referrer-Policy`, `Strict-Transport-Security`, and a strict
 Content-Security-Policy that allows only the script of the site.
-`/robots.txt` keeps crawlers away from the search pages, and allows the rest,
+`/robots.txt` keeps crawlers away from the search pages and from the `?lines=`
+links, which show the same file one time for each name. It allows the rest,
 because some LLM tools do not fetch a URL that `robots.txt` disallows.
 
 ### Index generations
@@ -477,6 +478,7 @@ All settings come from the environment.
 | `JENDHUB_REQUESTS_PER_MINUTE`, `JENDHUB_REQUEST_BURST` | `site`: the request limit of each client IP | 600, 120 |
 | `JENDHUB_QUERY_CACHE_SIZE`, `JENDHUB_TARGET_REFRESH_SECONDS` | `site` | 1,000, 10 |
 | `JENDHUB_STATUS_SECONDS` | `site`: the time it keeps the sizes of the generations | 30 |
+| `JENDHUB_FILE_SECONDS`, `JENDHUB_FILE_CACHE_BYTES` | `site`: how long it keeps a rendered file page, and the size of all the pages it keeps | 600, 64 MiB |
 | `JENDHUB_SYNC_INTERVAL_SECONDS` | `syncer` | 300 |
 | `JENDHUB_LIBRARY_PATH` | `syncer`, `worker`, `site`, the CLI: the directory of the library | `data/library` |
 | `JENDHUB_VERSION` | `site`: `serverInfo.version` of the MCP server; the image sets it to the `git describe` of its commit | `dev` |

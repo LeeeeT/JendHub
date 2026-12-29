@@ -1,3 +1,4 @@
+import json
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
@@ -27,6 +28,10 @@ def target_key(found: Json) -> str | None:
 
 def stored_lines(found: Json) -> LineHighlights:
     return highlight_lines(found, target_key)
+
+
+def parsed_lines(text: str | None) -> LineHighlights | None:
+    return None if text is None else stored_lines(json.loads(text))
 
 
 def lines_json(lines: LineHighlights) -> Jsonb:
@@ -78,13 +83,13 @@ async def read_line_highlights(
 
 async def read_file_highlights(
     connection: AsyncConnection, generation: int, release: str, module: str
-) -> LineHighlights | None:
+) -> str | None:
     cursor = await connection.execute(
-        "SELECT lines FROM highlights WHERE generation = %s AND release = %s AND module = %s",
+        "SELECT lines::text FROM highlights WHERE generation = %s AND release = %s AND module = %s",
         (generation, release, module),
     )
     row = await cursor.fetchone()
-    return None if row is None else stored_lines(row[0])
+    return None if row is None else row[0]
 
 
 async def read_head_highlights(

@@ -1,10 +1,8 @@
 {% extends "base.html" %}
-{% set file = view.file %}
 {% block title %}{{ file.path }} · {{ file.release }} · JendHub{% endblock %}
 {% block head %}<meta name="description" content="The Bend file {{ file.path }} of {{ file.release }}.">{% endblock %}
 {% block main %}
 <h1 class="id">{{ file.path }}</h1>
-<p class="meta">{% if file.hash is none %}{{ macros.release(none, none) }}{% else %}{% set name, _, version = file.release.partition("@") %}{% if version %}{{ macros.release(name, version) }}{% else %}<a href="{{ release_href(file.release) }}">{{ file.release }}</a>{% endif %}{% endif %} · {{ counted(lines | length, "line") }} · {{ counted(view.definitions, "definition") }}</p>
-<pre class="source"><code>{% for line in lines %}<span class="line{% if loop.index in marked %} marked{% endif %}" id="L{{ loop.index }}"><a class="n" href="#L{{ loop.index }}">{{ loop.index }}</a>{{ macros.code(line) }}
-</span>{% endfor %}</code></pre>
+<p class="meta">{% if file.hash is none %}{{ macros.release(none, none) }}{% else %}{% set name, _, version = file.release.partition("@") %}{% if version %}{{ macros.release(name, version) }}{% else %}<a href="{{ release_href(file.release) }}">{{ file.release }}</a>{% endif %}{% endif %} · {{ counted(file.lines, "line") }} · {{ counted(file.definitions, "definition") }}</p>
+<pre class="source"><code>{{ source }}</code></pre>
 {% endblock %}

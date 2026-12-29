@@ -5,7 +5,7 @@ from xml.sax.saxutils import quoteattr
 from jendhub.hub.api import HUB
 from jendhub.services.site.arguments import TOOLS, ToolSpec
 
-ROBOTS = "User-agent: *\nDisallow: /search?\n"
+ROBOTS = "User-agent: *\nDisallow: /search?\nDisallow: /*?lines=\n"
 OPENSEARCH_TYPE = "application/opensearchdescription+xml"
 
 

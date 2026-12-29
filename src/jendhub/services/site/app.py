@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import math
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -9,7 +10,9 @@ from urllib.parse import quote
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import PlainTextResponse, RedirectResponse
+from psycopg_pool import PoolTimeout
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from qdrant_client.http.exceptions import ResponseHandlingException
 from starlette.exceptions import HTTPException
 
 from jendhub.indexing.store import MAX_ATTEMPTS, IndexStore
@@ -43,14 +46,15 @@ from jendhub.services.site.pages import (
     Links,
     Span,
     body_lines,
-    file_lines,
     head_lines,
     import_lines,
+    marked_code,
     marked_lines,
     page,
     pages,
     readable,
 )
+from jendhub.services.site.rendered import RenderedFiles
 from jendhub.services.site.text import (
     UrlLinks,
     render_definition,
@@ -72,6 +76,11 @@ from jendhub.services.site.views import (
 )
 from jendhub.settings import load_settings
 
+logger = logging.getLogger(__name__)
+
+VECTORS_FAILED = "The vector index did not answer. Try again."
+BUSY = "JendHub is busy. Try again in a moment."
+BUSY_SECONDS = "5"
 WEB_RESULTS = 20
 RELATIVE = UrlLinks("")
 QUIET = frozenset({"/healthz", "/readyz", "/style.css", "/search.js"})
@@ -87,6 +96,8 @@ class SiteSettings(BaseSettings):
     query_cache_size: int = 1_000
     target_refresh_seconds: float = 10.0
     status_seconds: float = 30.0
+    file_seconds: float = 600.0
+    file_cache_bytes: int = 64 * 1024 * 1024
     requests_per_minute: float = 600.0
     request_burst: float = 120.0
     searches_per_minute: float = 30.0
@@ -315,18 +326,17 @@ def index_routes(running: Running[Site], limited: Guard) -> APIRouter:
 
     @router.get("/files/{release}/{path:path}")
     async def file(release: str, path: str, lines: str | None = None) -> Response:
-        site = running.get()
-        view = await site.file(release, path)
-        found = view.file
-        alternate = RELATIVE.read(f"{found.release}/{found.path}")
-        links = Links(await site.extents(view.highlights or []), declarations=True)
-        return page(
-            "file.html",
-            view=view,
-            lines=file_lines(found, view.highlights, links),
-            marked=marked_lines(lines),
-            alternate=alternate,
-        )
+        found = await running.get().file(release, path)
+
+        def shown() -> Response:
+            return page(
+                "file.html",
+                file=found,
+                source=marked_code(found.code, marked_lines(lines)),
+                alternate=RELATIVE.read(f"{found.release}/{found.path}"),
+            )
+
+        return await asyncio.to_thread(shown)
 
     @router.get("/status")
     async def status(request: Request, invalid_releases_offset: Offset = 0) -> Response:
@@ -350,6 +360,30 @@ def index_routes(running: Running[Site], limited: Guard) -> APIRouter:
     return router
 
 
+def handle_errors(app: FastAPI) -> None:
+    @app.exception_handler(HTTPException)
+    async def failed(request: Request, error: HTTPException) -> Response:
+        return failure(request, error.status_code, str(error.detail), dict(error.headers or {}))
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request: Request, error: RequestValidationError) -> Response:
+        return failure(request, 400, invalid_parameters(error.errors()))
+
+    @app.exception_handler(OpenRouterError)
+    async def upstream(request: Request, _: OpenRouterError) -> Response:
+        return failure(request, 502, EMBEDDING_FAILED)
+
+    @app.exception_handler(ResponseHandlingException)
+    async def vectors(request: Request, error: ResponseHandlingException) -> Response:
+        logger.warning("Qdrant did not answer: %r", error.source)
+        return failure(request, 502, VECTORS_FAILED)
+
+    @app.exception_handler(PoolTimeout)
+    async def busy(request: Request, _: PoolTimeout) -> Response:
+        logger.warning("no database connection was free for %s", request.url.path)
+        return failure(request, 503, BUSY, {"retry-after": BUSY_SECONDS})
+
+
 def create_app(resources: OpenResources | None = None) -> FastAPI:
     settings = load_settings(SiteSettings)
     running: Running[Site] = Running()
@@ -369,7 +403,13 @@ def create_app(resources: OpenResources | None = None) -> FastAPI:
                 every(settings.target_refresh_seconds, stop, live.refresh)
             )
             generations = Generations(opened.pool, settings.status_seconds)
-            running.value = Site(opened, live, generations, settings.site_url.rstrip("/"))
+            running.value = Site(
+                opened,
+                live,
+                generations,
+                settings.site_url.rstrip("/"),
+                RenderedFiles(settings.file_seconds, settings.file_cache_bytes),
+            )
             try:
                 yield
             finally:
@@ -383,17 +423,7 @@ def create_app(resources: OpenResources | None = None) -> FastAPI:
 
     app = service_app("site", lifespan, ready)
 
-    @app.exception_handler(HTTPException)
-    async def failed(request: Request, error: HTTPException) -> Response:
-        return failure(request, error.status_code, str(error.detail), dict(error.headers or {}))
-
-    @app.exception_handler(RequestValidationError)
-    async def invalid(request: Request, error: RequestValidationError) -> Response:
-        return failure(request, 400, invalid_parameters(error.errors()))
-
-    @app.exception_handler(OpenRouterError)
-    async def upstream(request: Request, _: OpenRouterError) -> Response:
-        return failure(request, 502, EMBEDDING_FAILED)
+    handle_errors(app)
 
     async def limited(request: Request) -> None:
         path = request.url.path
